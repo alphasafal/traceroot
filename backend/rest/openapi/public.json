@@ -6325,6 +6325,14 @@
             ],
             "title": "Resolved At"
           },
+          "resolved_refs": {
+            "description": "The code versions whose hits do not reopen the signal: set when it was resolved with resolve_mode \"next_version\", empty otherwise",
+            "items": {
+              "type": "string"
+            },
+            "title": "Resolved Refs",
+            "type": "array"
+          },
           "signal_id": {
             "title": "Signal Id",
             "type": "string"
@@ -6363,6 +6371,14 @@
           "title": {
             "title": "Title",
             "type": "string"
+          },
+          "versions": {
+            "description": "Hits per code version, the most recently hit first (up to 20)",
+            "items": {
+              "$ref": "#/components/schemas/SignalVersion"
+            },
+            "title": "Versions",
+            "type": "array"
           }
         },
         "required": [
@@ -6397,6 +6413,18 @@
               }
             ],
             "title": "Finding Id"
+          },
+          "git_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The code version the trace ran (its git_ref); null when it sent none",
+            "title": "Git Ref"
           },
           "trace_id": {
             "title": "Trace Id",
@@ -6473,7 +6501,7 @@
       },
       "SignalStatusRequest": {
         "additionalProperties": false,
-        "description": "Body for resolving or reopening a signal.\n\nOnly ``resolved`` and ``open`` are settable here. A dismissed signal never\nreopens on a new finding, so dismissing stays a decision a person makes in\nthe web app. Resolving needs a ``reason``; the reason ``other`` also needs\na ``note``. The write service is the single validator of those rules.",
+        "description": "Body for resolving or reopening a signal.\n\nOnly ``resolved`` and ``open`` are settable here. A dismissed signal never\nreopens on a new finding, so dismissing stays a decision a person makes in\nthe web app. Resolving needs a ``reason``; the reason ``other`` also needs\na ``note``. The write service is the single validator of those rules.\n\n``resolve_mode`` sets what reopens a resolved signal. ``time`` (the default):\na hit from any trace that started after the resolve. ``next_version``: the\nsame, except hits from the code versions (``git_ref``) the signal had\nalready hit, so servers still running the old code during a rollout do not\nreopen it. It needs hits whose traces sent a commit SHA or release tag; a\nbranch name such as ``main`` cannot tell versions apart and is refused.",
         "properties": {
           "expected_status": {
             "description": "The status the caller last read. When the signal's current status differs, nothing is written and the answer is a 409.",
@@ -6504,6 +6532,15 @@
               "other"
             ],
             "title": "Reason",
+            "type": "string"
+          },
+          "resolve_mode": {
+            "description": "What reopens the signal when status is \"resolved\": \"time\" (the default), any trace that started after the resolve; \"next_version\", the same except traces from the code versions it already hit",
+            "enum": [
+              "time",
+              "next_version"
+            ],
+            "title": "Resolve Mode",
             "type": "string"
           },
           "status": {
@@ -6574,6 +6611,14 @@
             ],
             "format": "date-time",
             "title": "Resolved At"
+          },
+          "resolved_refs": {
+            "description": "The code versions whose hits do not reopen it (resolve_mode \"next_version\")",
+            "items": {
+              "type": "string"
+            },
+            "title": "Resolved Refs",
+            "type": "array"
           },
           "signal_id": {
             "title": "Signal Id",
@@ -6711,6 +6756,58 @@
           "created_at"
         ],
         "title": "SignalSummary",
+        "type": "object"
+      },
+      "SignalVersion": {
+        "description": "A signal's hits from one code version, over the signal's whole life.\n\n``git_ref`` is the commit SHA or release tag the traces reported, or null for\nthe hits whose traces reported none. ``first_seen_at`` and ``last_seen_at``\nare when the detector found those hits.",
+        "properties": {
+          "first_seen_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Seen At"
+          },
+          "git_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Git Ref"
+          },
+          "hits": {
+            "title": "Hits",
+            "type": "integer"
+          },
+          "last_seen_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Seen At"
+          }
+        },
+        "required": [
+          "git_ref",
+          "hits",
+          "first_seen_at",
+          "last_seen_at"
+        ],
+        "title": "SignalVersion",
         "type": "object"
       },
       "SpanResponse": {
@@ -15546,7 +15643,7 @@
     },
     "/api/v1/public/signals/{signal_id}/status": {
       "patch": {
-        "description": "Resolve or reopen a signal. Dismissing is not possible here.\n\nRequires MEMBER role or higher in the project's workspace (the write\nservice decides). Resolving needs a ``reason``; the reason ``other`` also\nneeds a ``note``. A resolved signal opens again by itself when its\ndetector finds the problem in a trace that started after the resolve. Send\n``expected_status`` to refuse the change when someone else changed the\nstatus first. Setting the status the signal already has changes nothing.\n\nArgs:\n    request (Request): Incoming request (rate-limit plumbing).\n    response (Response): Outgoing response (rate-limit plumbing).\n    auth (AccountStampedAuth): Account-scope user auth (session token or\n        CLI access JWT); its resolved ``user_id`` becomes the actor.\n    signal_id (str): The signal to change.\n    payload (SignalStatusRequest): The project, the target status, and\n        the reason, note and expected status.\n\nReturns:\n    SignalStatusResponse: The signal with its new status.\n\nRaises:\n    HTTPException: The write service's 400/403/404/409 verbatim, or a\n        503 when its response is ambiguous.",
+        "description": "Resolve or reopen a signal. Dismissing is not possible here.\n\nRequires MEMBER role or higher in the project's workspace (the write\nservice decides). Resolving needs a ``reason``; the reason ``other`` also\nneeds a ``note``. A resolved signal opens again by itself when its\ndetector finds the problem in a trace that started after the resolve; with\n``resolve_mode`` ``next_version``, only in such a trace from a code version\nit had not hit before, so a rollout's old servers do not reopen it. Send\n``expected_status`` to refuse the change when someone else changed the\nstatus first. Setting the status the signal already has changes nothing.\n\nArgs:\n    request (Request): Incoming request (rate-limit plumbing).\n    response (Response): Outgoing response (rate-limit plumbing).\n    auth (AccountStampedAuth): Account-scope user auth (session token or\n        CLI access JWT); its resolved ``user_id`` becomes the actor.\n    signal_id (str): The signal to change.\n    payload (SignalStatusRequest): The project, the target status, and\n        the reason, note and expected status.\n\nReturns:\n    SignalStatusResponse: The signal with its new status.\n\nRaises:\n    HTTPException: The write service's 400/403/404/409 verbatim, or a\n        503 when its response is ambiguous.",
         "operationId": "set_signal_status",
         "parameters": [
           {

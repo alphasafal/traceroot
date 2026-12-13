@@ -4,6 +4,7 @@ import {
   RESOLVE_REASONS,
   SIGNAL_NOTE_MAX_LENGTH,
   hitReopensSignal,
+  isVersionRef,
   lockSignalPartition,
   pickCanonicalRca,
   reopenSignalForHit,
@@ -72,6 +73,7 @@ type Row = {
   status: string;
   mergedIntoId: string | null;
   resolvedAt: Date | null;
+  resolvedRefs?: string[];
 };
 
 /**
@@ -80,7 +82,7 @@ type Row = {
  * re-read only after the partition lock is taken. `onLock` stands in for a
  * concurrent writer that committed just before the lock was granted.
  */
-function fakeDb(rows: Row[], opts: { onLock?: () => void } = {}) {
+function fakeDb(rows: Row[], opts: { onLock?: () => void; hitRefs?: (string | null)[] } = {}) {
   const order: string[] = [];
   const events: Record<string, unknown>[] = [];
   const lockArgs: unknown[][] = [];
@@ -106,9 +108,21 @@ function fakeDb(rows: Row[], opts: { onLock?: () => void } = {}) {
       update: vi.fn(async ({ where, data }: any) => {
         order.push("update");
         const r = rows.find((x) => x.id === where.id)!;
-        Object.assign(r, { status: data.status, resolvedAt: data.resolvedAt });
+        Object.assign(r, {
+          status: data.status,
+          resolvedAt: data.resolvedAt,
+          resolvedRefs: data.resolvedRefs,
+        });
         return r;
       }),
+    },
+    signalHit: {
+      // Distinct non-null refs of the signal's hits, as the distinct query returns them.
+      findMany: vi.fn(async () =>
+        [...new Set((opts.hitRefs ?? []).filter((ref) => ref !== null))].map((gitRef) => ({
+          gitRef,
+        })),
+      ),
     },
     signalStatusEvent: {
       create: vi.fn(async ({ data }: any) => {
@@ -271,7 +285,12 @@ describe("reopenSignalForHit", () => {
     const tx = {
       signal: {
         update: vi.fn(async ({ data }: any) => {
-          expect(data).toEqual({ status: "open", resolvedAt: null, reopenSeq: { increment: 1 } });
+          expect(data).toEqual({
+            status: "open",
+            resolvedAt: null,
+            resolvedRefs: [],
+            reopenSeq: { increment: 1 },
+          });
           return { reopenSeq: 3 };
         }),
       },
@@ -286,8 +305,111 @@ describe("reopenSignalForHit", () => {
         toStatus: "open",
         reason: "new_hit",
         note: null,
+        gitRef: null,
       },
     ]);
+  });
+
+  it("records the ref of the hit that reopened the signal", async () => {
+    const events: Record<string, unknown>[] = [];
+    const tx = {
+      signal: { update: vi.fn(async () => ({ reopenSeq: 1 })) },
+      signalStatusEvent: {
+        create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => events.push(data)),
+      },
+    };
+    await reopenSignalForHit(tx as never, "sig1", "9c1e4f2");
+    expect(events[0]).toMatchObject({ reason: "new_hit", gitRef: "9c1e4f2" });
+  });
+});
+
+describe("resolve in next version", () => {
+  const nextVersion: SignalStatusChange = {
+    status: "resolved",
+    reason: "fixed_by_pr",
+    note: null,
+    mode: "next_version",
+  };
+  const run = (db: ReturnType<typeof fakeDb>["db"], change: SignalStatusChange = nextVersion) =>
+    setSignalStatus(db, { projectId: "proj1", signalId: "sig1", actorUserId: "u1", change });
+
+  it("accepts the mode on a resolve only", () => {
+    const parse = (v: unknown) => signalStatusChangeSchema.safeParse(v);
+    expect(parse({ status: "resolved", reason: "fixed_by_pr", mode: "next_version" }).success).toBe(
+      true,
+    );
+    expect(parse({ status: "resolved", reason: "fixed_by_pr", mode: "someday" }).success).toBe(
+      false,
+    );
+    const open = parse({ status: "open", mode: "next_version" });
+    expect(open.success && "mode" in open.data).toBe(false);
+  });
+
+  it("records every ref that had hits, sorted, as the refs that no longer reopen it", async () => {
+    const rows = [signal()];
+    const { db } = fakeDb(rows, { hitRefs: ["b2c3d4e", null, "a1b2c3d", "b2c3d4e"] });
+    await expect(run(db)).resolves.toMatchObject({ ok: true, changed: true });
+    expect(rows[0].resolvedRefs).toEqual(["a1b2c3d", "b2c3d4e"]);
+  });
+
+  it("refuses when no hit carries a ref, and writes nothing", async () => {
+    const rows = [signal()];
+    const { db, events } = fakeDb(rows, { hitRefs: [null] });
+    await expect(run(db)).resolves.toEqual({ ok: false, code: "no_versions" });
+    expect(rows[0].status).toBe("open");
+    expect(events).toEqual([]);
+  });
+
+  it("refuses refs that are branch names, naming them", async () => {
+    const { db, events } = fakeDb([signal()], { hitRefs: ["a1b2c3d", "main"] });
+    await expect(run(db)).resolves.toEqual({
+      ok: false,
+      code: "refs_not_versions",
+      refs: ["main"],
+    });
+    expect(events).toEqual([]);
+  });
+
+  it("clears the refs on any other change, including a plain resolve", async () => {
+    const rows = [signal({ resolvedRefs: ["a1b2c3d"] })];
+    const { db } = fakeDb(rows, { hitRefs: ["a1b2c3d"] });
+    await run(db, resolve);
+    expect(rows[0].resolvedRefs).toEqual([]);
+  });
+});
+
+describe("hitReopensSignal in next-version mode", () => {
+  const resolvedAt = new Date("2026-09-30T10:00:00Z");
+  const after = new Date("2026-09-30T10:05:00Z");
+  const resolved = { status: "resolved", resolvedAt, resolvedRefs: ["a1b2c3d"] };
+
+  it("ignores a hit from a ref that was affected when it was resolved", () => {
+    expect(hitReopensSignal(resolved, after, "a1b2c3d")).toBe(false);
+  });
+  it("reopens for a new ref after the resolve", () => {
+    expect(hitReopensSignal(resolved, after, "f9e8d7c")).toBe(true);
+  });
+  it("still ignores a new ref's trace that was running at resolve time", () => {
+    expect(hitReopensSignal(resolved, new Date("2026-09-30T09:00:00Z"), "f9e8d7c")).toBe(false);
+  });
+  it("falls back to the time rule for a hit with no ref", () => {
+    expect(hitReopensSignal(resolved, after, null)).toBe(true);
+  });
+  it("keeps the time rule when the signal was resolved without refs", () => {
+    expect(hitReopensSignal({ status: "resolved", resolvedAt }, after, "a1b2c3d")).toBe(true);
+  });
+});
+
+describe("isVersionRef", () => {
+  it("accepts commit SHAs and release tags", () => {
+    for (const ref of ["9c1e4f2", "9C1E4F2A", "a".repeat(40), "v1.4.2", "2.0.0", "v3.1.0-rc.1"]) {
+      expect(isVersionRef(ref)).toBe(true);
+    }
+  });
+  it("rejects branch names and short or odd strings", () => {
+    for (const ref of ["main", "master", "production", "feature/x", "abc12", "v1", ""]) {
+      expect(isVersionRef(ref)).toBe(false);
+    }
   });
 });
 

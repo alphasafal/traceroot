@@ -888,6 +888,23 @@ class SignalHit(BaseModel):
     trace_id: str
     finding_id: str | None
     trace_start_time: datetime
+    git_ref: str | None = Field(
+        None, description="The code version the trace ran (its git_ref); null when it sent none"
+    )
+
+
+class SignalVersion(BaseModel):
+    """A signal's hits from one code version, over the signal's whole life.
+
+    ``git_ref`` is the commit SHA or release tag the traces reported, or null for
+    the hits whose traces reported none. ``first_seen_at`` and ``last_seen_at``
+    are when the detector found those hits.
+    """
+
+    git_ref: str | None
+    hits: int
+    first_seen_at: datetime | None
+    last_seen_at: datetime | None
 
 
 class SignalDetail(SignalSummary):
@@ -903,6 +920,17 @@ class SignalDetail(SignalSummary):
     resolved_at: datetime | None
     merged_into_id: str | None
     recent_hits: list[SignalHit]
+    resolved_refs: list[str] = Field(
+        default_factory=list,
+        description=(
+            "The code versions whose hits do not reopen the signal: set when it was "
+            'resolved with resolve_mode "next_version", empty otherwise'
+        ),
+    )
+    versions: list[SignalVersion] = Field(
+        default_factory=list,
+        description="Hits per code version, the most recently hit first (up to 20)",
+    )
 
 
 class PublicSignalListResponse(BaseModel):

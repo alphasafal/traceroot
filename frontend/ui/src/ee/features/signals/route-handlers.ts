@@ -16,6 +16,7 @@ import {
   mergeSignals,
   moveHit,
   requestSignalRca,
+  nextVersionRefusal,
   setSignalStatus,
   signalCriteriaEditSchema,
   signalStatusChangeSchema,
@@ -361,7 +362,7 @@ const statusBodySchema = z.object({
 });
 
 // POST /api/projects/[projectId]/signals/[signalId]/status
-// { change: { status, reason?, note? }, expectedStatus? }
+// { change: { status, reason?, note?, mode? }, expectedStatus? }
 export async function handleSetSignalStatus(
   req: NextRequest,
   { params }: Params<{ projectId: string; signalId: string }>,
@@ -389,6 +390,9 @@ export async function handleSetSignalStatus(
         { error: "Signal was merged", mergedIntoId: result.mergedIntoId },
         { status: 409 },
       );
+    }
+    if (result.code === "no_versions" || result.code === "refs_not_versions") {
+      return errorResponse(nextVersionRefusal(result), 400);
     }
     return Response.json(
       { error: "The status changed since you opened it", status: result.status },

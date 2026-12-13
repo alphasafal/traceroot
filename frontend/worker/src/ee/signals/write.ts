@@ -14,6 +14,8 @@ export interface WaitingHit {
   seenAt: Date;
   /** Start of the hit's trace; null when the trace row is missing. */
   traceStartTime: Date | null;
+  /** The code version of the hit's trace (traces.git_ref); null when it has none. */
+  gitRef: string | null;
   summary: string;
   data: unknown;
   /** Set for hits grouped without the assignment model (Jev-path hits: their category). */
@@ -57,6 +59,7 @@ const TARGET_SELECT = {
   id: true,
   status: true,
   resolvedAt: true,
+  resolvedRefs: true,
   reopenSeq: true,
   firstSeenAt: true,
   lastSeenAt: true,
@@ -94,6 +97,7 @@ export async function applyAssignment(
       select: {
         score: true,
         traceStartTime: true,
+        gitRef: true,
         criteriaVersion: true,
         assignedAt: true,
         signal: { select: { id: true, reopenSeq: true } },
@@ -101,11 +105,14 @@ export async function applyAssignment(
     });
     if (done) {
       // A retry can supply a trace row that was not visible on the first attempt.
-      if (done.traceStartTime == null && hit.traceStartTime !== null) {
-        await tx.signalHit.update({
-          where: { runId: hit.runId },
-          data: { traceStartTime: hit.traceStartTime },
-        });
+      const late = {
+        ...(done.traceStartTime == null && hit.traceStartTime !== null
+          ? { traceStartTime: hit.traceStartTime }
+          : {}),
+        ...(done.gitRef == null && hit.gitRef !== null ? { gitRef: hit.gitRef } : {}),
+      };
+      if (Object.keys(late).length > 0) {
+        await tx.signalHit.update({ where: { runId: hit.runId }, data: late });
       }
       return {
         outcome: "duplicate",
@@ -147,8 +154,8 @@ export async function applyAssignment(
       signalId = target.id;
       reopenSeq = target.reopenSeq;
       outcome = "attached";
-      if (hitReopensSignal(target, hit.traceStartTime ?? hit.seenAt)) {
-        reopenSeq = await reopenSignalForHit(tx, target.id);
+      if (hitReopensSignal(target, hit.traceStartTime ?? hit.seenAt, hit.gitRef)) {
+        reopenSeq = await reopenSignalForHit(tx, target.id, hit.gitRef);
         outcome = "reopened";
       }
       await tx.signal.update({
@@ -227,6 +234,7 @@ export async function applyAssignment(
         findingId: hit.findingId,
         seenAt: hit.seenAt,
         traceStartTime: hit.traceStartTime,
+        gitRef: hit.gitRef,
         score,
         criteriaVersion,
         embedding: opts.embedding ?? (placement.kind === "create" ? placement.anchorEmbedding : []),

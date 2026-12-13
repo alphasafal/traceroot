@@ -12,6 +12,7 @@
 import { prisma } from "@traceroot/core";
 import {
   SIGNAL_STATUSES,
+  nextVersionRefusal,
   setSignalStatus,
   signalStatusChangeSchema,
   type SignalStatus,
@@ -33,6 +34,7 @@ export interface SignalStatusRecord {
   title: string;
   status: SignalStatus;
   resolvedAt: string | null;
+  resolvedRefs: string[];
   reopenCount: number;
 }
 
@@ -94,6 +96,9 @@ export async function changeSignalStatus(input: {
         error: `Signal was merged into ${result.mergedIntoId}; change that signal instead`,
       };
     }
+    if (result.code === "no_versions" || result.code === "refs_not_versions") {
+      return { ok: false, status: 400, error: nextVersionRefusal(result) };
+    }
     return {
       ok: false,
       status: 409,
@@ -116,6 +121,7 @@ export async function changeSignalStatus(input: {
         changed,
         status: change.data.status,
         ...("reason" in change.data ? { reason: change.data.reason } : {}),
+        ...("mode" in change.data && change.data.mode ? { mode: change.data.mode } : {}),
       },
       transport: input.provenance.transport,
       agentSessionId: input.provenance.agentSessionId ?? null,
@@ -133,6 +139,8 @@ export async function changeSignalStatus(input: {
       title: signal.title,
       status: signal.status as SignalStatus,
       resolvedAt: signal.resolvedAt ? signal.resolvedAt.toISOString() : null,
+      // The versions whose hits do not reopen it: set by a resolve in the next version.
+      resolvedRefs: signal.resolvedRefs,
       reopenCount: signal.reopenSeq,
     },
   };

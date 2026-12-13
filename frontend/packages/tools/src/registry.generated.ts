@@ -2713,6 +2713,12 @@ export const REGISTRY: readonly RegistryEntry[] = [
           enum: ["fixed_elsewhere", "fixed_by_pr", "already_fixed_before", "other"],
           type: "string",
         },
+        resolve_mode: {
+          description:
+            'What reopens the signal when status is "resolved": "time" (the default), any trace that started after the resolve; "next_version", the same except traces from the code versions it already hit',
+          enum: ["time", "next_version"],
+          type: "string",
+        },
         status: {
           enum: ["resolved", "open"],
           type: "string",
@@ -2721,7 +2727,7 @@ export const REGISTRY: readonly RegistryEntry[] = [
       required: ["signal_id", "project_id", "status"],
       additionalProperties: false,
     },
-    bodyParams: ["expected_status", "note", "project_id", "reason", "status"],
+    bodyParams: ["expected_status", "note", "project_id", "reason", "resolve_mode", "status"],
     policy: {
       approvalClass: "confirm",
       minRole: "MEMBER",

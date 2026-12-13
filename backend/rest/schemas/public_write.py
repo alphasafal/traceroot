@@ -861,6 +861,7 @@ class RunLoopResponse(BaseModel):
 # Mirror RESOLVE_REASONS and SIGNAL_NOTE_MAX_LENGTH in
 # frontend/packages/core/src/ee/signals/constants.ts (a parity test reads it).
 SignalResolveReason = Literal["fixed_elsewhere", "fixed_by_pr", "already_fixed_before", "other"]
+SignalResolveMode = Literal["time", "next_version"]
 SIGNAL_NOTE_MAX_LENGTH = 4000
 
 
@@ -871,6 +872,13 @@ class SignalStatusRequest(BaseModel):
     reopens on a new finding, so dismissing stays a decision a person makes in
     the web app. Resolving needs a ``reason``; the reason ``other`` also needs
     a ``note``. The write service is the single validator of those rules.
+
+    ``resolve_mode`` sets what reopens a resolved signal. ``time`` (the default):
+    a hit from any trace that started after the resolve. ``next_version``: the
+    same, except hits from the code versions (``git_ref``) the signal had
+    already hit, so servers still running the old code during a rollout do not
+    reopen it. It needs hits whose traces sent a commit SHA or release tag; a
+    branch name such as ``main`` cannot tell versions apart and is refused.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -882,6 +890,14 @@ class SignalStatusRequest(BaseModel):
     )
     note: Annotated[str, Field(max_length=SIGNAL_NOTE_MAX_LENGTH)] | SkipJsonSchema[None] = Field(
         None, description='A free-text note; required when reason is "other"'
+    )
+    resolve_mode: SignalResolveMode | SkipJsonSchema[None] = Field(
+        None,
+        description=(
+            'What reopens the signal when status is "resolved": "time" (the default), '
+            'any trace that started after the resolve; "next_version", the same except '
+            "traces from the code versions it already hit"
+        ),
     )
     expected_status: Literal["open", "resolved", "dismissed"] | SkipJsonSchema[None] = Field(
         None,
@@ -901,6 +917,10 @@ class SignalStatusRow(BaseModel):
     title: str
     status: Literal["open", "resolved", "dismissed"]
     resolved_at: str | None = Field(json_schema_extra={"format": "date-time"})
+    resolved_refs: list[str] = Field(
+        default_factory=list,
+        description='The code versions whose hits do not reopen it (resolve_mode "next_version")',
+    )
     reopen_count: int
 
 

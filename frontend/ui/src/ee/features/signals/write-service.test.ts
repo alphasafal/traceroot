@@ -39,6 +39,7 @@ const record = {
   title: "Invokes a tool with an invalid date input",
   status: "resolved",
   resolvedAt: RESOLVED_AT,
+  resolvedRefs: [] as string[],
   reopenSeq: 2,
 };
 const provenance = { transport: "public-api" as const, agentSessionId: null };
@@ -138,6 +139,7 @@ describe("changeSignalStatus — the write", () => {
         title: "Invokes a tool with an invalid date input",
         status: "resolved",
         resolvedAt: RESOLVED_AT.toISOString(),
+        resolvedRefs: [],
         reopenCount: 2,
       },
     });
@@ -207,5 +209,52 @@ describe("changeSignalStatus — the write", () => {
     const result = await call();
     expect(result).toMatchObject({ ok: false, status: 409 });
     expect(!result.ok && result.error).toContain("sig-2");
+  });
+});
+
+describe("changeSignalStatus — resolve in the next version", () => {
+  const nextVersion = { ...resolve, mode: "next_version" };
+
+  it("passes the mode to core, returns the covered refs and audits the mode", async () => {
+    setSignalStatusMock.mockResolvedValue({
+      ok: true,
+      changed: true,
+      status: "resolved",
+      signal: { ...record, resolvedRefs: ["a1b2c3d"] },
+    });
+    const result = await call({ change: nextVersion });
+    expect(setSignalStatusMock.mock.calls[0][1].change).toEqual(nextVersion);
+    expect(result.ok && result.data.resolvedRefs).toEqual(["a1b2c3d"]);
+    expect(root.auditLog.create.mock.calls[0][0].data.summary).toEqual({
+      changed: ["status"],
+      status: "resolved",
+      reason: "fixed_by_pr",
+      mode: "next_version",
+    });
+  });
+
+  it("refuses an unknown mode before any write", async () => {
+    const result = await call({ change: { ...resolve, mode: "someday" } });
+    expect(result).toMatchObject({ ok: false, status: 400 });
+    expect(setSignalStatusMock).not.toHaveBeenCalled();
+  });
+
+  it("maps a signal without versioned hits to 400 saying how to fix it", async () => {
+    setSignalStatusMock.mockResolvedValue({ ok: false, code: "no_versions" });
+    const result = await call({ change: nextVersion });
+    expect(result).toMatchObject({ ok: false, status: 400 });
+    expect(!result.ok && result.error).toContain("git_ref");
+  });
+
+  it("maps branch-name refs to 400 naming them", async () => {
+    setSignalStatusMock.mockResolvedValue({
+      ok: false,
+      code: "refs_not_versions",
+      refs: ["main", "staging"],
+    });
+    const result = await call({ change: nextVersion });
+    expect(result).toMatchObject({ ok: false, status: 400 });
+    expect(!result.ok && result.error).toContain("main, staging");
+    expect(root.auditLog.create).not.toHaveBeenCalled();
   });
 });

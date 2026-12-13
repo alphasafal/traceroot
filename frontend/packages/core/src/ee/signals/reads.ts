@@ -10,6 +10,8 @@ type ReadDb = Pick<
 
 /** Most recent hits and status changes returned with a signal. */
 const DETAIL_LIMIT = 50;
+/** Most git refs returned with a signal, the most recently hit first. */
+const VERSIONS_LIMIT = 20;
 const DAY_MS = 86_400_000;
 /** The window a signal's hits are counted in when the caller names none: the last 7 days. */
 const DEFAULT_RANGE_MS = 7 * DAY_MS;
@@ -353,6 +355,7 @@ export async function recentSignalHits(
       findingId: true,
       seenAt: true,
       traceStartTime: true,
+      gitRef: true,
       score: true,
       criteriaVersion: true,
       assignedAt: true,
@@ -392,6 +395,7 @@ export async function getSignal(
       groupKey: true,
       status: true,
       resolvedAt: true,
+      resolvedRefs: true,
       reopenSeq: true,
       hitCount: true,
       firstSeenAt: true,
@@ -418,7 +422,7 @@ export async function getSignal(
   const canonical = pickCanonicalRca(rcas);
   const window = readWindow(params.from, params.to, params.now);
   const tz = params.tz ?? "UTC";
-  const [hits, events, sourceFields, series, analysed] = await Promise.all([
+  const [hits, events, sourceFields, series, analysed, versions] = await Promise.all([
     recentSignalHits(db, {
       signalId: signal.id,
       from: window.from,
@@ -435,6 +439,7 @@ export async function getSignal(
         toStatus: true,
         reason: true,
         note: true,
+        gitRef: true,
         createTime: true,
       },
     }),
@@ -447,6 +452,7 @@ export async function getSignal(
           select: { traceId: true },
         })
       : null,
+    signalVersions(db, signal.id),
   ]);
   return {
     merged: false as const,
@@ -479,7 +485,32 @@ export async function getSignal(
     /** Hits per local bucket of the window, oldest first. */
     hitSeries: series,
     statusEvents: events,
+    /** Hits per git ref over the signal's life, the most recently hit first. */
+    versions,
   };
+}
+
+/**
+ * A signal's hits per git ref over its whole life, the most recently hit ref first:
+ * where a problem started, and whether the latest deploy still has it. Hits whose
+ * trace had no ref group under `gitRef: null`.
+ */
+export async function signalVersions(db: Pick<PrismaClient, "signalHit">, signalId: string) {
+  const groups = await db.signalHit.groupBy({
+    by: ["gitRef"],
+    where: { signalId },
+    _count: { _all: true },
+    _min: { seenAt: true },
+    _max: { seenAt: true },
+    orderBy: { _max: { seenAt: "desc" } },
+    take: VERSIONS_LIMIT,
+  });
+  return groups.map((g) => ({
+    gitRef: g.gitRef,
+    hits: g._count._all,
+    firstSeenAt: g._min.seenAt,
+    lastSeenAt: g._max.seenAt,
+  }));
 }
 
 /**

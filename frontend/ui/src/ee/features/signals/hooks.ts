@@ -1,6 +1,6 @@
 import { useRef } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { SignalSource, SignalStatus } from "@traceroot/core/signals";
+import type { ResolveMode, SignalSource, SignalStatus } from "@traceroot/core/signals";
 import { ApiError } from "@/lib/api/client";
 import { serializeFiltersParam } from "@/features/filters/predicate";
 import type { Predicate, TraceListItem } from "@/types/api";
@@ -65,6 +65,8 @@ export interface SignalDetail {
     } | null;
     /** Each opening's RCA request, newest first. */
     rcaHistory: { reopenSeq: number; findingId: string; status: string; createTime: string }[];
+    /** The versions whose hits do not reopen it; set by a resolve in the next version. */
+    resolvedRefs: string[];
   };
   /** Whether this deployment groups hits and runs their RCA (it has the key signals run on). */
   grouping: boolean;
@@ -75,6 +77,8 @@ export interface SignalDetail {
     findingId: string;
     seenAt: string;
     traceStartTime: string;
+    /** The code version of the trace; null when it reported none. */
+    gitRef: string | null;
   }[];
   window: { from: string; to: string; granularity: "hour" | "day" };
   /**
@@ -90,14 +94,27 @@ export interface SignalDetail {
     toStatus: string;
     reason: string | null;
     note: string | null;
+    /** On a reopening: the version whose hit reopened the signal. */
+    gitRef: string | null;
     createTime: string;
   }[];
+  /** Hits per code version over the signal's life, the most recently hit first. */
+  versions: SignalVersion[];
+}
+
+/** One code version's hits on a signal; `gitRef` is null for traces that reported none. */
+export interface SignalVersion {
+  gitRef: string | null;
+  hits: number;
+  firstSeenAt: string | null;
+  lastSeenAt: string | null;
 }
 
 /** A status change as the status route takes it. */
 export type SignalStatusChangeInput =
   | { status: "open"; note?: string | null }
-  | { status: "resolved" | "dismissed"; reason: string; note?: string | null };
+  | { status: "resolved"; reason: string; note?: string | null; mode?: ResolveMode }
+  | { status: "dismissed"; reason: string; note?: string | null };
 
 /** A signal merged into another returns only where it went. */
 export type SignalResponse = SignalDetail | { merged: true; mergedIntoId: string };

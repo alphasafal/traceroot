@@ -2,6 +2,7 @@ import type { Prisma, PrismaClient, Signal } from "@prisma/client";
 import { z } from "zod";
 import {
   DISMISS_REASONS,
+  RESOLVE_MODES,
   RESOLVE_REASONS,
   SIGNAL_NOTE_MAX_LENGTH,
   SYSTEM_ACTOR,
@@ -24,7 +25,12 @@ const note = z
  */
 export const signalStatusChangeSchema = z
   .discriminatedUnion("status", [
-    z.object({ status: z.literal("resolved"), reason: z.enum(RESOLVE_REASONS), note }),
+    z.object({
+      status: z.literal("resolved"),
+      reason: z.enum(RESOLVE_REASONS),
+      note,
+      mode: z.enum(RESOLVE_MODES).optional(),
+    }),
     z.object({ status: z.literal("dismissed"), reason: z.enum(DISMISS_REASONS), note }),
     z.object({ status: z.literal("open"), note }),
   ])
@@ -42,10 +48,20 @@ export type SetSignalStatusResult =
       status: SignalStatus;
       signal: Pick<
         Signal,
-        "id" | "projectId" | "detectorId" | "title" | "status" | "resolvedAt" | "reopenSeq"
+        | "id"
+        | "projectId"
+        | "detectorId"
+        | "title"
+        | "status"
+        | "resolvedAt"
+        | "resolvedRefs"
+        | "reopenSeq"
       >;
     }
   | { ok: false; code: "not_found" }
+  // "next_version" needs hits that carry a ref, and refs that name one version each.
+  | { ok: false; code: "no_versions" }
+  | { ok: false; code: "refs_not_versions"; refs: string[] }
   | { ok: false; code: "merged"; mergedIntoId: string }
   | { ok: false; code: "conflict"; status: SignalStatus };
 
@@ -88,6 +104,7 @@ export async function setSignalStatus(
         title: true,
         status: true,
         resolvedAt: true,
+        resolvedRefs: true,
         reopenSeq: true,
         mergedIntoId: true,
       },
@@ -100,11 +117,25 @@ export async function setSignalStatus(
     }
     if (status === change.status) return { ok: true, changed: false, status, signal: current };
 
+    let resolvedRefs: string[] = [];
+    if (change.status === "resolved" && change.mode === "next_version") {
+      const hits = await tx.signalHit.findMany({
+        where: { signalId, gitRef: { not: null } },
+        distinct: ["gitRef"],
+        select: { gitRef: true },
+      });
+      resolvedRefs = hits.map((h) => h.gitRef as string).sort();
+      if (resolvedRefs.length === 0) return { ok: false, code: "no_versions" };
+      const mutable = resolvedRefs.filter((ref) => !isVersionRef(ref));
+      if (mutable.length > 0) return { ok: false, code: "refs_not_versions", refs: mutable };
+    }
+
     const updated = await tx.signal.update({
       where: { id: signalId },
       data: {
         status: change.status,
         resolvedAt: change.status === "resolved" ? new Date() : null,
+        resolvedRefs,
       },
     });
     await tx.signalStatusEvent.create({
@@ -125,16 +156,47 @@ export async function setSignalStatus(
  * The reopen rule: a hit reopens a resolved signal only if its trace started
  * after the signal was resolved, so traces already in flight at resolve time do
  * not undo the resolve. Dismissed signals never reopen; their hits count silently.
+ *
+ * A signal resolved "in next version" also ignores hits from the refs that were
+ * affected when it was resolved: during a rollout those are the old pods, not a
+ * regression. A hit with no ref falls back to the time rule alone, so this mode
+ * only ever reopens less than the time rule, never more.
  */
 export function hitReopensSignal(
-  signal: { status: string; resolvedAt: Date | null },
+  signal: { status: string; resolvedAt: Date | null; resolvedRefs?: string[] },
   traceStartTime: Date,
+  gitRef?: string | null,
 ): boolean {
   return (
     signal.status === "resolved" &&
     signal.resolvedAt !== null &&
-    traceStartTime.getTime() > signal.resolvedAt.getTime()
+    traceStartTime.getTime() > signal.resolvedAt.getTime() &&
+    !(gitRef && signal.resolvedRefs?.includes(gitRef))
   );
+}
+
+/**
+ * Whether a git ref names one version of the code: a commit SHA (abbreviated or
+ * full) or a release tag such as v1.4.2. A branch name like "main" moves with every
+ * deploy, so it cannot tell an old version from a new one.
+ */
+export function isVersionRef(ref: string): boolean {
+  return /^[0-9a-f]{7,64}$/i.test(ref) || /^v?\d+(\.\d+){1,3}([-+][0-9A-Za-z.-]+)?$/.test(ref);
+}
+
+/** Most refused refs named in a refusal; the rest are counted. */
+const REFUSAL_REFS_SHOWN = 5;
+
+/** Why a resolve in the next version was refused, worded for the person or agent asking. */
+export function nextVersionRefusal(
+  result: { code: "no_versions" } | { code: "refs_not_versions"; refs: string[] },
+): string {
+  if (result.code === "no_versions") {
+    return "No hit of this signal carries a git ref, so it cannot be resolved in the next version; send git_ref with your traces, or resolve it without a mode";
+  }
+  const shown = result.refs.slice(0, REFUSAL_REFS_SHOWN).join(", ");
+  const more = result.refs.length - REFUSAL_REFS_SHOWN;
+  return `Only commit SHAs and release tags tell versions apart, and this signal's hits also carry ${shown}${more > 0 ? ` and ${more} more` : ""}; resolve it without a mode`;
 }
 
 /**
@@ -147,10 +209,11 @@ export function hitReopensSignal(
 export async function reopenSignalForHit(
   tx: Pick<Prisma.TransactionClient, "signal" | "signalStatusEvent">,
   signalId: string,
+  gitRef: string | null = null,
 ): Promise<number> {
   const updated = await tx.signal.update({
     where: { id: signalId },
-    data: { status: "open", resolvedAt: null, reopenSeq: { increment: 1 } },
+    data: { status: "open", resolvedAt: null, resolvedRefs: [], reopenSeq: { increment: 1 } },
     select: { reopenSeq: true },
   });
   await tx.signalStatusEvent.create({
@@ -161,6 +224,7 @@ export async function reopenSignalForHit(
       toStatus: "open",
       reason: SYSTEM_REOPEN_REASON,
       note: null,
+      gitRef,
     },
   });
   return updated.reopenSeq;

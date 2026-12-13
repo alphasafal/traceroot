@@ -16,6 +16,14 @@ export const RESOLVE_REASONS = [
 ] as const;
 export type ResolveReason = (typeof RESOLVE_REASONS)[number];
 
+/**
+ * How a resolve decides what reopens the signal. "time": any hit from a trace that
+ * started after the resolve. "next_version": the same, except hits from the git refs
+ * that were already affected when it was resolved.
+ */
+export const RESOLVE_MODES = ["time", "next_version"] as const;
+export type ResolveMode = (typeof RESOLVE_MODES)[number];
+
 /** Why a user dismissed a signal. "other" requires a note. */
 export const DISMISS_REASONS = [
   "unclear",

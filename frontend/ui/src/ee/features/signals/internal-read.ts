@@ -13,6 +13,7 @@ import {
   listSignals,
   readSignalSource,
   recentSignalHits,
+  signalVersions,
 } from "@traceroot/core/signals";
 import { verifyInternalSecret } from "@/lib/auth-helpers";
 import { clampStartAfter } from "@/lib/server/retention";
@@ -76,6 +77,7 @@ async function recentHits(projectId: string, signalId: string) {
     traceId: hit.traceId,
     findingId: hit.findingId,
     traceStartTime: hit.traceStartTime.toISOString(),
+    gitRef: hit.gitRef,
   }));
 }
 
@@ -93,14 +95,16 @@ async function readOne(projectId: string, signalId: string) {
       lastSeenAt: true,
       createTime: true,
       resolvedAt: true,
+      resolvedRefs: true,
       mergedIntoId: true,
       rcas: { select: { reopenSeq: true, rca: { select: { status: true } } } },
     },
   });
   if (!signal) return null;
-  const [sourceFields, hits] = await Promise.all([
+  const [sourceFields, hits, versions] = await Promise.all([
     readSignalSource(prisma, signal.detectorId),
     recentHits(projectId, signal.id),
+    signalVersions(prisma, signal.id),
   ]);
   return {
     id: signal.id,
@@ -114,12 +118,19 @@ async function readOne(projectId: string, signalId: string) {
     lastSeenAt: signal.lastSeenAt.toISOString(),
     createTime: signal.createTime.toISOString(),
     resolvedAt: signal.resolvedAt ? signal.resolvedAt.toISOString() : null,
+    resolvedRefs: signal.resolvedRefs,
     // A merged signal is still answered, so a caller holding its id learns where
     // its hits went; the list leaves merged signals out.
     mergedIntoId: signal.mergedIntoId,
     rcaState:
       signal.rcas.find((opening) => opening.reopenSeq === signal.reopenSeq)?.rca.status ?? null,
     recentHits: hits,
+    versions: versions.map((v) => ({
+      gitRef: v.gitRef,
+      hits: v.hits,
+      firstSeenAt: v.firstSeenAt?.toISOString() ?? null,
+      lastSeenAt: v.lastSeenAt?.toISOString() ?? null,
+    })),
   };
 }
 

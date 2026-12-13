@@ -58,7 +58,14 @@ vi.mock("./run-rca", () => ({
     </div>
   ),
 }));
-vi.mock("./signal-status-control", () => ({ SignalStatusControl: () => null }));
+const statusControl = vi.hoisted(() => ({ props: null as Record<string, unknown> | null }));
+vi.mock("./signal-status-control", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./signal-status-control")>()),
+  SignalStatusControl: (props: Record<string, unknown>) => {
+    statusControl.props = props;
+    return null;
+  },
+}));
 
 const signalDetail = vi.hoisted(() => ({
   merged: false,
@@ -91,6 +98,7 @@ const signalDetail = vi.hoisted(() => ({
       status: string;
       createTime: string;
     }[],
+    resolvedRefs: [] as string[],
   },
   grouping: false,
   hits: [
@@ -105,6 +113,12 @@ const signalDetail = vi.hoisted(() => ({
   window: { from: "2026-01-01T00:00:00Z", to: "2026-01-02T00:00:00Z", granularity: "day" },
   hitSeries: [] as { bucket: string; hits: number; unaffected: number | null }[],
   statusEvents: [],
+  versions: [] as {
+    gitRef: string | null;
+    hits: number;
+    firstSeenAt: string | null;
+    lastSeenAt: string | null;
+  }[],
 }));
 
 /** Set per test: true while the previous window's answer stands in for a new one. */
@@ -125,7 +139,7 @@ vi.mock("../hooks", () => ({
 
 import { SignalDetailPanel } from "./signal-detail-panel";
 
-function renderPanel(onOpenTrace = vi.fn()) {
+function renderPanel(onOpenTrace = vi.fn(), versionTracesHref?: (gitRef: string) => string) {
   render(
     <SignalDetailPanel
       projectId="proj-1"
@@ -138,6 +152,7 @@ function renderPanel(onOpenTrace = vi.fn()) {
       range={{}}
       rangePicker={null}
       tracesHref="/projects/proj-1/traces"
+      versionTracesHref={versionTracesHref}
       fullscreen={false}
       onToggleFullscreen={vi.fn()}
     />,
@@ -157,6 +172,9 @@ afterEach(() => {
   signalDetail.signal.detectorName = "Det";
   signalDetail.signal.source = { kind: "detector" };
   signalDetail.hitSeries = [];
+  signalDetail.versions = [];
+  signalDetail.signal.resolvedRefs = [];
+  statusControl.props = null;
   chart.rows = [];
   useLoopRuns.mockClear();
   layoutMocks.loopsEnabled = true;
@@ -481,5 +499,69 @@ describe("SignalDetailPanel for a Loop's signal", () => {
       ["2026-01-01", "Affected", 1],
       ["2026-01-01", "Unaffected", 3],
     ]);
+  });
+});
+
+describe("SignalDetailPanel versions", () => {
+  const SHA = "9c1e4f2a7b3d5e6f8091a2b3c4d5e6f708192a3b";
+
+  it("shows no Versions block when no trace reported a git ref", () => {
+    signalDetail.versions = [
+      { gitRef: null, hits: 4, firstSeenAt: "2026-01-01T00:00:00Z", lastSeenAt: null },
+    ];
+    renderPanel();
+    expect(screen.queryByRole("region", { name: "Versions" })).toBeNull();
+    expect(statusControl.props).toMatchObject({ versionRefs: [], resolvedRefs: [] });
+  });
+
+  it("lists each version's hits, newest first, marking the latest and the ignored ones", () => {
+    signalDetail.versions = [
+      {
+        gitRef: SHA,
+        hits: 3,
+        firstSeenAt: "2026-01-02T00:00:00Z",
+        lastSeenAt: "2026-01-02T01:00:00Z",
+      },
+      {
+        gitRef: "v1.4.2",
+        hits: 1200,
+        firstSeenAt: "2026-01-01T00:00:00Z",
+        lastSeenAt: "2026-01-01T09:00:00Z",
+      },
+      {
+        gitRef: null,
+        hits: 1,
+        firstSeenAt: "2026-01-01T00:00:00Z",
+        lastSeenAt: "2026-01-01T00:00:00Z",
+      },
+    ];
+    signalDetail.signal.resolvedRefs = ["v1.4.2"];
+    renderPanel(vi.fn(), (ref) => `/traces?git_ref=${ref}`);
+
+    const block = screen.getByRole("region", { name: "Versions" });
+    const rows = within(block).getAllByRole("row").slice(1);
+    expect(rows.map((r) => within(r).getAllByRole("cell")[0].textContent)).toEqual([
+      "9c1e4f2latest hit",
+      "v1.4.2ignored after resolve",
+    ]);
+    expect(within(rows[1]).getAllByRole("cell")[1].textContent).toBe((1200).toLocaleString());
+    // A full SHA shows short, links to its traces and keeps the full ref in its title.
+    const link = within(rows[0]).getByRole("link", { name: "9c1e4f2" });
+    expect(link.getAttribute("href")).toBe(`/traces?git_ref=${SHA}`);
+    expect(link.getAttribute("title")).toContain(SHA);
+    expect(block.textContent).toContain("1 hit came from traces that reported no git ref.");
+    // The status control gets the refs to offer a resolve in the next version.
+    expect(statusControl.props).toMatchObject({
+      versionRefs: [SHA, "v1.4.2"],
+      resolvedRefs: ["v1.4.2"],
+    });
+  });
+
+  it("does not link versions when the page gives no link for them", () => {
+    signalDetail.versions = [{ gitRef: "v2.0.0", hits: 1, firstSeenAt: null, lastSeenAt: null }];
+    renderPanel();
+    const block = screen.getByRole("region", { name: "Versions" });
+    expect(within(block).queryByRole("link")).toBeNull();
+    expect(block.textContent).toContain("v2.0.0");
   });
 });

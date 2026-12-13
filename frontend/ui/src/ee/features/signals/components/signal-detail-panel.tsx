@@ -21,10 +21,11 @@ import {
   useSignalTraces,
   type SignalDetail,
   type SignalTimeRange,
+  type SignalVersion,
 } from "../hooks";
 import { SignalSourceSummary, hitNoun } from "./signal-source";
 import { RunRca } from "./run-rca";
-import { SignalStatusControl } from "./signal-status-control";
+import { SignalStatusControl, shortRef } from "./signal-status-control";
 
 /**
  * One block of the panel: a titled box like ExpandableSection's, but always
@@ -73,6 +74,8 @@ interface SignalDetailPanelProps {
   rangePicker: ReactNode;
   /** The Tracing list narrowed to this signal's traces in the window. */
   tracesHref: string;
+  /** The same list narrowed further to one code version's traces; omitted, versions do not link. */
+  versionTracesHref?: (gitRef: string) => string;
   fullscreen: boolean;
   onToggleFullscreen: () => void;
 }
@@ -104,6 +107,7 @@ export function SignalDetailPanel({
   range,
   rangePicker,
   tracesHref,
+  versionTracesHref,
   fullscreen,
   onToggleFullscreen,
 }: SignalDetailPanelProps) {
@@ -244,6 +248,7 @@ export function SignalDetailPanel({
                   detail={data}
                   rangePicker={rangePicker}
                   tracesHref={tracesHref}
+                  versionTracesHref={versionTracesHref}
                   onOpenAgent={openAgent}
                   onOpenTrace={onOpenTrace}
                 />
@@ -287,6 +292,7 @@ function SignalBlocks({
   detail,
   rangePicker,
   tracesHref,
+  versionTracesHref,
   onOpenAgent,
   onOpenTrace,
 }: {
@@ -296,10 +302,14 @@ function SignalBlocks({
   detail: SignalDetail;
   rangePicker: ReactNode;
   tracesHref: string;
+  versionTracesHref?: (gitRef: string) => string;
   onOpenAgent: (sessionId?: string) => void;
   onOpenTrace: (traceId: string) => void;
 }) {
   const { signal, hits, hitSeries, window } = detail;
+  // An older route answers without versions; read that as none.
+  const versions = detail.versions ?? [];
+  const versionRefs = versions.flatMap((v) => (v.gitRef === null ? [] : [v.gitRef]));
   const rca = signal.canonicalRca;
   // The analysis shown is of an earlier opening: the signal reopened since it ran.
   // One carried over from a merged signal (a negative sequence) is not.
@@ -330,6 +340,8 @@ function SignalBlocks({
             signalId={signal.id}
             title={signal.title}
             status={signal.status}
+            versionRefs={versionRefs}
+            resolvedRefs={signal.resolvedRefs ?? []}
           />
         </div>
       </Block>
@@ -453,6 +465,12 @@ function SignalBlocks({
         </div>
       </Block>
 
+      <Versions
+        versions={versions}
+        resolvedRefs={signal.resolvedRefs ?? []}
+        versionTracesHref={versionTracesHref}
+      />
+
       <AffectedTraces
         title={noun === "example" ? "Example traces" : "Affected traces"}
         projectId={projectId}
@@ -510,6 +528,89 @@ function HitCount({
 
 /** Rows shown before "View all". */
 const TRACES_SHOWN = 10;
+
+/**
+ * The signal's hits per code version over its life, the most recently hit first:
+ * which deploy introduced the problem, and whether the latest one still has it.
+ * Shown only when some trace reported a git ref.
+ */
+function Versions({
+  versions,
+  resolvedRefs,
+  versionTracesHref,
+}: {
+  versions: SignalVersion[];
+  resolvedRefs: string[];
+  versionTracesHref?: (gitRef: string) => string;
+}) {
+  const versioned = versions.filter((v): v is SignalVersion & { gitRef: string } => !!v.gitRef);
+  if (versioned.length === 0) return null;
+  const unversioned = versions.find((v) => v.gitRef === null);
+  return (
+    <Block title="Versions" plain>
+      <table className="mt-1 w-full">
+        <thead>
+          <tr className="border-b border-border">
+            <th className={TH}>Version</th>
+            <th className={cn(TH, "text-right")}>Hits</th>
+            <th className={TH}>First seen</th>
+            <th className={TH}>Last seen</th>
+          </tr>
+        </thead>
+        <tbody>
+          {versioned.map((v, i) => (
+            <TR key={v.gitRef}>
+              <td className={TD}>
+                <span className="flex flex-wrap items-center gap-1.5">
+                  {versionTracesHref ? (
+                    <Link
+                      href={versionTracesHref(v.gitRef)}
+                      title={`${v.gitRef}: open its traces`}
+                      className="font-mono text-foreground hover:underline"
+                    >
+                      {shortRef(v.gitRef)}
+                    </Link>
+                  ) : (
+                    <span title={v.gitRef} className="font-mono text-foreground">
+                      {shortRef(v.gitRef)}
+                    </span>
+                  )}
+                  {i === 0 && <VersionTag>latest hit</VersionTag>}
+                  {resolvedRefs.includes(v.gitRef) && (
+                    <VersionTag>ignored after resolve</VersionTag>
+                  )}
+                </span>
+              </td>
+              <td className={cn(TD, "text-right tabular-nums text-foreground")}>
+                {v.hits.toLocaleString()}
+              </td>
+              <td className={cn(TD, "whitespace-nowrap tabular-nums text-muted-foreground")}>
+                {v.firstSeenAt ? formatRelativeTime(v.firstSeenAt) : "-"}
+              </td>
+              <td className={cn(TD, "whitespace-nowrap tabular-nums text-muted-foreground")}>
+                {v.lastSeenAt ? formatRelativeTime(v.lastSeenAt) : "-"}
+              </td>
+            </TR>
+          ))}
+        </tbody>
+      </table>
+      {unversioned && (
+        <p className="px-3 py-2 text-[12px] text-muted-foreground">
+          {unversioned.hits.toLocaleString()} {unversioned.hits === 1 ? "hit" : "hits"} came from
+          traces that reported no git ref.
+        </p>
+      )}
+    </Block>
+  );
+}
+
+function VersionTag({ children }: { children: ReactNode }) {
+  return (
+    <span className="rounded-[2px] border border-border px-1 py-px text-[11px] text-muted-foreground">
+      {children}
+    </span>
+  );
+}
 
 const TH = "px-3 py-1.5 text-left text-[12px] font-medium text-muted-foreground";
 const TD = "px-3 py-1.5 text-[12px]";

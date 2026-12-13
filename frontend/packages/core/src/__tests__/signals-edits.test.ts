@@ -603,6 +603,7 @@ describe("reads", () => {
       signalHit: {
         findMany: vi.fn(async () => [{ runId: "r1" }]),
         findFirst: vi.fn(async () => ({ traceId: "trace-1" })),
+        groupBy: vi.fn(async () => []),
       },
       signalStatusEvent: { findMany: vi.fn(async () => [{ toStatus: "open", reason: "new_hit" }]) },
       detector: { findMany: vi.fn(async () => [{ id: "d", name: "Failure" }]) },
@@ -686,7 +687,11 @@ describe("reads", () => {
             rcas: [],
           })),
         },
-        signalHit: { findMany: vi.fn(async () => []), findFirst: vi.fn() },
+        signalHit: {
+          findMany: vi.fn(async () => []),
+          findFirst: vi.fn(),
+          groupBy: vi.fn(async () => []),
+        },
         signalStatusEvent: { findMany: vi.fn(async () => []) },
         detector: { findMany: vi.fn(async () => [{ id: "d", name: "Failure" }]) },
         $queryRaw: queryRaw,

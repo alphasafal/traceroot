@@ -6,6 +6,8 @@ import {
   RESOLVE_REASONS,
   SIGNAL_NOTE_MAX_LENGTH,
   SIGNAL_STATUSES,
+  isVersionRef,
+  type ResolveMode,
   type SignalStatus,
 } from "@traceroot/core/signals";
 import { Button } from "@/components/ui/button";
@@ -23,6 +25,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { cn } from "@/lib/utils";
 import { useSetSignalStatus } from "../hooks";
 
 export const STATUS_LABELS: Record<SignalStatus, string> = {
@@ -62,21 +65,77 @@ const CLOSE_COPY = {
   },
 } as const;
 
+/** Most refs named in a sentence; the rest are counted. */
+const REFS_SHOWN = 3;
+
+/**
+ * "a1b2c3d, b2c3d4e and 4 more", with each ref in code type. `partial` marks a
+ * list that may stop short of all the refs, so the rest are not counted.
+ */
+function RefList({ refs, partial = false }: { refs: string[]; partial?: boolean }) {
+  const shown = refs.slice(0, REFS_SHOWN);
+  const more = refs.length - shown.length;
+  // A partial list that reached the read limit may stop short: its rest cannot be counted.
+  const uncounted = partial && refs.length >= VERSIONS_SHOWN;
+  return (
+    <>
+      {shown.map((ref, i) => (
+        <span key={ref}>
+          {i > 0 && (i === shown.length - 1 && more === 0 ? " and " : ", ")}
+          <code className="font-mono text-[12px]">{shortRef(ref)}</code>
+        </span>
+      ))}
+      {uncounted ? " and the other versions it has hit" : more > 0 && ` and ${more} more`}
+    </>
+  );
+}
+
+/** Versions the panel reads per signal (core's signalVersions limit): a full list may be longer. */
+const VERSIONS_SHOWN = 20;
+
+/** A commit SHA is shown as its first 7 characters, as git does; a tag as is. */
+export function shortRef(ref: string): string {
+  return /^[0-9a-f]{40,64}$/i.test(ref) ? ref.slice(0, 7) : ref;
+}
+
+/**
+ * Why "only a new version reopens it" cannot be chosen, or null when it can.
+ * The server decides on all of the signal's refs; this reads the ones the panel shows.
+ */
+function nextVersionBlocker(versionRefs: string[]): string | null {
+  if (versionRefs.length === 0) {
+    return "Needs traces that report a git ref (the commit SHA or release tag they ran).";
+  }
+  const moving = versionRefs.filter((ref) => !isVersionRef(ref));
+  if (moving.length > 0) {
+    return `${moving.slice(0, REFS_SHOWN).join(", ")} ${moving.length === 1 ? "is a branch name, not a version" : "are branch names, not versions"}: send commit SHAs or release tags.`;
+  }
+  return null;
+}
+
 /**
  * The signal's status as a dropdown. Reopening applies at once; resolving and
  * dismissing ask for a reason (and a note, required for "Other") first.
+ * Resolving also asks what reopens it: any new trace with the problem, or only
+ * a new version's traces, so a rollout's old pods do not reopen it.
  */
 export function SignalStatusControl({
   projectId,
   signalId,
   title,
   status,
+  versionRefs = [],
+  resolvedRefs = [],
 }: {
   projectId: string;
   signalId: string;
   /** The signal's title, repeated in the dialog. */
   title: string;
   status: SignalStatus;
+  /** The code versions the signal's hits came from, the most recently hit first. */
+  versionRefs?: string[];
+  /** The versions whose hits do not reopen it, when it was resolved in the next version. */
+  resolvedRefs?: string[];
 }) {
   const mutation = useSetSignalStatus(projectId, signalId);
   // The target status, and the status seen when the dialog opened: the save
@@ -87,11 +146,14 @@ export function SignalStatusControl({
   } | null>(null);
   const [reason, setReason] = useState("");
   const [note, setNote] = useState("");
+  const [mode, setMode] = useState<ResolveMode>("time");
+  const blocker = nextVersionBlocker(versionRefs);
 
   const reset = () => {
     setClosing(null);
     setReason("");
     setNote("");
+    setMode("time");
     mutation.reset();
   };
 
@@ -126,6 +188,11 @@ export function SignalStatusControl({
       {!closing && mutation.error && (
         <span className="ml-2 text-[12px] text-destructive">{mutation.error.message}</span>
       )}
+      {status === "resolved" && resolvedRefs.length > 0 && (
+        <p className="mt-2 text-[12px] text-muted-foreground">
+          Resolved in the next version: hits from <RefList refs={resolvedRefs} /> do not reopen it.
+        </p>
+      )}
 
       <Dialog open={!!closing} onOpenChange={(open) => !open && !mutation.isPending && reset()}>
         <DialogContent className="max-w-[480px]">
@@ -154,6 +221,54 @@ export function SignalStatusControl({
                 </SelectContent>
               </Select>
             </div>
+            {closing?.to === "resolved" && (
+              <fieldset className="space-y-1.5">
+                <legend className="text-[13px] font-medium">Reopen it when</legend>
+                <label className="flex items-start gap-2 text-[13px]">
+                  <input
+                    type="radio"
+                    name="resolve-mode"
+                    value="time"
+                    checked={mode === "time"}
+                    onChange={() => setMode("time")}
+                    className="mt-[3px]"
+                  />
+                  <span>
+                    Any new trace has this problem
+                    <span className="block text-[12px] text-muted-foreground">
+                      Traces that started before now never reopen it.
+                    </span>
+                  </span>
+                </label>
+                <label
+                  className={cn(
+                    "flex items-start gap-2 text-[13px]",
+                    blocker && "cursor-not-allowed opacity-60",
+                  )}
+                >
+                  <input
+                    type="radio"
+                    name="resolve-mode"
+                    value="next_version"
+                    checked={mode === "next_version"}
+                    onChange={() => setMode("next_version")}
+                    disabled={!!blocker}
+                    className="mt-[3px]"
+                  />
+                  <span>
+                    A new version has this problem
+                    <span className="block text-[12px] text-muted-foreground">
+                      {blocker ?? (
+                        <>
+                          Hits from <RefList refs={versionRefs} partial /> are ignored, so servers
+                          still running the old code during a rollout do not reopen it.
+                        </>
+                      )}
+                    </span>
+                  </span>
+                </label>
+              </fieldset>
+            )}
             <div className="space-y-1.5">
               <p className="text-[13px] font-medium">
                 Note{" "}
@@ -195,7 +310,12 @@ export function SignalStatusControl({
                   closing &&
                   mutation.mutate(
                     {
-                      change: { status: closing.to, reason, note: note.trim() || null },
+                      change: {
+                        status: closing.to,
+                        reason,
+                        note: note.trim() || null,
+                        ...(closing.to === "resolved" && mode === "next_version" ? { mode } : {}),
+                      },
                       expectedStatus: closing.from,
                     },
                     { onSuccess: reset },

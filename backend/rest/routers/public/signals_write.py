@@ -39,19 +39,21 @@ router = APIRouter(prefix="/public", tags=["Signals"])
 
 
 def _change_body(payload: SignalStatusRequest) -> dict[str, Any]:
-    """Build the internal ``change`` object: status, plus reason and note when sent.
+    """Build the internal ``change`` object: status, plus reason, note and mode when sent.
 
     Args:
         payload (SignalStatusRequest): The validated public body.
 
     Returns:
-        dict[str, Any]: ``{"status", "reason"?, "note"?}`` as the core schema takes it.
+        dict[str, Any]: ``{"status", "reason"?, "note"?, "mode"?}`` as the core schema takes it.
     """
     change: dict[str, Any] = {"status": payload.status}
     if payload.reason is not None:
         change["reason"] = payload.reason
     if payload.note is not None:
         change["note"] = payload.note
+    if payload.resolve_mode is not None:
+        change["mode"] = payload.resolve_mode
     return change
 
 
@@ -83,7 +85,9 @@ async def set_signal_status(
     Requires MEMBER role or higher in the project's workspace (the write
     service decides). Resolving needs a ``reason``; the reason ``other`` also
     needs a ``note``. A resolved signal opens again by itself when its
-    detector finds the problem in a trace that started after the resolve. Send
+    detector finds the problem in a trace that started after the resolve; with
+    ``resolve_mode`` ``next_version``, only in such a trace from a code version
+    it had not hit before, so a rollout's old servers do not reopen it. Send
     ``expected_status`` to refuse the change when someone else changed the
     status first. Setting the status the signal already has changes nothing.
 
@@ -121,6 +125,7 @@ async def set_signal_status(
                 title=signal["title"],
                 status=signal["status"],
                 resolved_at=signal["resolvedAt"],
+                resolved_refs=signal.get("resolvedRefs", []),
                 reopen_count=signal["reopenCount"],
             ),
         )

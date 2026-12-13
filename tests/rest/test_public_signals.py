@@ -21,7 +21,11 @@ from httpx import Response
 
 from rest.main import app
 from rest.schemas.public import LoopRunStatus
-from rest.schemas.public_write import SIGNAL_NOTE_MAX_LENGTH, SignalResolveReason
+from rest.schemas.public_write import (
+    SIGNAL_NOTE_MAX_LENGTH,
+    SignalResolveMode,
+    SignalResolveReason,
+)
 
 BASE_URL = "http://localhost:3000"
 READ_URL = f"{BASE_URL}/api/internal/project-signals"
@@ -181,6 +185,8 @@ def test_get_signal_returns_resolved_at_and_merged_into_id():
         "resolved_at": "2026-10-14T08:00:00Z",
         "merged_into_id": None,
         "recent_hits": [],
+        "resolved_refs": [],
+        "versions": [],
     }
     assert _sent(read) == {"projectId": "proj-A", "signalId": "sig-1"}
 
@@ -214,6 +220,7 @@ def test_get_signal_returns_recent_hits_in_the_services_order():
         "trace_id": "trace-00",
         "finding_id": "finding-00",
         "trace_start_time": "2026-10-14T07:59:00Z",
+        "git_ref": None,
     }
     assert [h["trace_id"] for h in recent] == [f"trace-{i:02d}" for i in range(20)]
     # The retention bound is the service's own: no window or cutoff is sent.
@@ -240,6 +247,56 @@ def test_get_signal_reads_a_service_without_recent_hits_as_none():
 
     assert resp.status_code == 200
     assert resp.json()["recent_hits"] == []
+
+
+@respx.mock
+def test_get_signal_returns_versions_resolved_refs_and_each_hits_git_ref():
+    hit = {
+        "traceId": "t",
+        "findingId": "f",
+        "traceStartTime": "2026-10-14T07:59:00.000Z",
+        "gitRef": "9c1e4f2",
+    }
+    versions = [
+        {
+            "gitRef": "9c1e4f2",
+            "hits": 3,
+            "firstSeenAt": "2026-10-14T07:00:00.000Z",
+            "lastSeenAt": "2026-10-14T07:59:00.000Z",
+        },
+        {"gitRef": None, "hits": 1, "firstSeenAt": None, "lastSeenAt": None},
+    ]
+
+    resp, _ = _get_signal(
+        {
+            **DETAIL_UPSTREAM,
+            "recentHits": [hit],
+            "resolvedRefs": ["a1b2c3d"],
+            "versions": versions,
+        }
+    )
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["recent_hits"][0]["git_ref"] == "9c1e4f2"
+    assert body["resolved_refs"] == ["a1b2c3d"]
+    assert body["versions"] == [
+        {
+            "git_ref": "9c1e4f2",
+            "hits": 3,
+            "first_seen_at": "2026-10-14T07:00:00Z",
+            "last_seen_at": "2026-10-14T07:59:00Z",
+        },
+        {"git_ref": None, "hits": 1, "first_seen_at": None, "last_seen_at": None},
+    ]
+
+
+@respx.mock
+def test_get_signal_fails_closed_on_malformed_versions():
+    for versions in ["v1", [{"gitRef": "x"}], ["x"]]:
+        resp, _ = _get_signal({**DETAIL_UPSTREAM, "versions": versions})
+        assert resp.status_code == 503, versions
+        assert resp.json() == {"detail": "Signal service error"}
 
 
 @respx.mock
@@ -351,6 +408,7 @@ def test_get_signal_keeps_a_detector_hits_finding_id():
             "trace_id": "trace-loop",
             "finding_id": "f-det",
             "trace_start_time": "2026-10-14T07:59:00Z",
+            "git_ref": None,
         }
     ]
 
@@ -363,7 +421,12 @@ def test_get_signal_leaves_a_loop_hits_finding_id_null():
 
     assert resp.status_code == 200
     assert resp.json()["recent_hits"] == [
-        {"trace_id": "trace-loop", "finding_id": None, "trace_start_time": "2026-10-14T07:59:00Z"}
+        {
+            "trace_id": "trace-loop",
+            "finding_id": None,
+            "trace_start_time": "2026-10-14T07:59:00Z",
+            "git_ref": None,
+        }
     ]
 
 
@@ -381,7 +444,12 @@ def test_get_signal_leaves_a_deleted_loop_hits_finding_id_null():
     assert resp.status_code == 200
     assert resp.json()["source"] == {"kind": "deleted_loop"}
     assert resp.json()["recent_hits"] == [
-        {"trace_id": "trace-loop", "finding_id": None, "trace_start_time": "2026-10-14T07:59:00Z"}
+        {
+            "trace_id": "trace-loop",
+            "finding_id": None,
+            "trace_start_time": "2026-10-14T07:59:00Z",
+            "git_ref": None,
+        }
     ]
 
 
@@ -749,6 +817,7 @@ def test_set_status_resolve_forwards_the_envelope_and_translates_the_row():
             "title": "Invokes a tool with an invalid date input",
             "status": "resolved",
             "resolved_at": "2026-10-14T08:00:00.000Z",
+            "resolved_refs": [],
             "reopen_count": 1,
         },
     }
@@ -785,6 +854,7 @@ def test_set_status_reopen_sends_only_the_status():
         "title": "Invokes a tool with an invalid date input",
         "status": "open",
         "resolved_at": None,
+        "resolved_refs": [],
         "reopen_count": 1,
     }
     assert _sent(write)["change"] == {"status": "open"}
@@ -831,6 +901,52 @@ def test_set_status_passes_the_services_errors_through():
 
 
 @respx.mock
+def test_set_status_forwards_a_resolve_in_the_next_version_and_returns_its_refs():
+    _mock_account_auth()
+    write = respx.patch(WRITE_URL).mock(
+        return_value=Response(
+            200,
+            json={
+                "updated": True,
+                "changed": ["status"],
+                "signal": {**STATUS_ROW, "resolvedRefs": ["9c1e4f2", "v1.4.2"]},
+            },
+        )
+    )
+
+    resp = _patch({**RESOLVE_BODY, "resolve_mode": "next_version"})
+
+    assert resp.status_code == 200
+    assert resp.json()["signal"]["resolved_refs"] == ["9c1e4f2", "v1.4.2"]
+    assert _sent(write)["change"] == {
+        "status": "resolved",
+        "reason": "fixed_by_pr",
+        "mode": "next_version",
+    }
+
+
+@respx.mock
+def test_set_status_rejects_an_unknown_resolve_mode_with_422():
+    _mock_account_auth()
+    write = respx.patch(WRITE_URL).mock(return_value=Response(200, json={}))
+    assert _patch({**RESOLVE_BODY, "resolve_mode": "someday"}).status_code == 422
+    assert write.call_count == 0
+
+
+@respx.mock
+def test_set_status_passes_a_refused_next_version_resolve_through():
+    """The write service decides whether the signal's refs can tell versions apart."""
+    _mock_account_auth()
+    message = (
+        "No hit of this signal carries a git ref, so it cannot be resolved in the next version"
+    )
+    respx.patch(WRITE_URL).mock(return_value=Response(400, json={"error": message}))
+    resp = _patch({**RESOLVE_BODY, "resolve_mode": "next_version"})
+    assert resp.status_code == 400
+    assert resp.json() == {"detail": message}
+
+
+@respx.mock
 def test_set_status_fails_closed_on_a_network_error():
     _mock_account_auth()
     respx.patch(WRITE_URL).mock(side_effect=httpx.ConnectError("Connection refused"))
@@ -851,6 +967,8 @@ def test_python_signal_constants_mirror_the_core_constants():
     reasons_block = re.search(r"RESOLVE_REASONS = \[(.*?)\]", constants, re.S).group(1)
     ts_reasons = re.findall(r'"([a-z_]+)"', reasons_block)
     assert ts_reasons == list(SignalResolveReason.__args__)
+    modes_block = re.search(r"RESOLVE_MODES = \[(.*?)\]", constants, re.S).group(1)
+    assert re.findall(r'"([a-z_]+)"', modes_block) == list(SignalResolveMode.__args__)
     ts_max = int(re.search(r"SIGNAL_NOTE_MAX_LENGTH = (\d+)", constants).group(1))
     assert ts_max == SIGNAL_NOTE_MAX_LENGTH
     contracts = (root / "frontend/packages/core/src/loops/contracts.ts").read_text()

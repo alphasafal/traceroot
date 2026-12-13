@@ -13,7 +13,7 @@ vi.mock("next/server", () => ({
 const { db, listSignalsMock, verifyMock } = vi.hoisted(() => ({
   db: {
     signal: { findFirst: vi.fn() },
-    signalHit: { findMany: vi.fn() },
+    signalHit: { findMany: vi.fn(), groupBy: vi.fn() },
     detector: { findMany: vi.fn() },
     project: { findUnique: vi.fn() },
   },
@@ -61,6 +61,7 @@ beforeEach(() => {
   verifyMock.mockReturnValue(true);
   db.project.findUnique.mockResolvedValue({ workspace: { billingPlan: "free" } });
   db.signalHit.findMany.mockResolvedValue([]);
+  db.signalHit.groupBy.mockResolvedValue([]);
   db.detector.findMany.mockResolvedValue([]);
 });
 
@@ -206,8 +207,8 @@ describe("POST /api/internal/project-signals", () => {
 
     it("returns the 20 latest hits by trace start, each with its trace and finding", async () => {
       db.signalHit.findMany.mockResolvedValue([
-        { runId: "r2", traceId: "t2", findingId: "f2", traceStartTime: T0 },
-        { runId: "r1", traceId: "t1", findingId: "f1", traceStartTime: new Date(0) },
+        { runId: "r2", traceId: "t2", findingId: "f2", traceStartTime: T0, gitRef: "a1b2c3d" },
+        { runId: "r1", traceId: "t1", findingId: "f1", traceStartTime: new Date(0), gitRef: null },
       ]);
       const { args, signal } = await readHits();
       expect(args).toMatchObject({
@@ -216,8 +217,13 @@ describe("POST /api/internal/project-signals", () => {
         take: 20,
       });
       expect(signal.recentHits).toEqual([
-        { traceId: "t2", findingId: "f2", traceStartTime: T0.toISOString() },
-        { traceId: "t1", findingId: "f1", traceStartTime: "1970-01-01T00:00:00.000Z" },
+        { traceId: "t2", findingId: "f2", traceStartTime: T0.toISOString(), gitRef: "a1b2c3d" },
+        {
+          traceId: "t1",
+          findingId: "f1",
+          traceStartTime: "1970-01-01T00:00:00.000Z",
+          gitRef: null,
+        },
       ]);
     });
 
@@ -255,6 +261,27 @@ describe("POST /api/internal/project-signals", () => {
         });
       },
     );
+  });
+
+  it("returns the signal's versions and the refs its resolve covers", async () => {
+    db.signal.findFirst.mockResolvedValue({
+      ...SIGNAL_ROW,
+      status: "resolved",
+      resolvedAt: T0,
+      resolvedRefs: ["a1b2c3d"],
+    });
+    db.signalHit.groupBy.mockResolvedValue([
+      { gitRef: "f9e8d7c", _count: { _all: 2 }, _min: { seenAt: T0 }, _max: { seenAt: T0 } },
+      { gitRef: null, _count: { _all: 1 }, _min: { seenAt: null }, _max: { seenAt: null } },
+    ]);
+    const res = await handleInternalSignalRead(request({ projectId: "p1", signalId: "sig-1" }));
+    expect(db.signal.findFirst.mock.calls[0][0].select).toMatchObject({ resolvedRefs: true });
+    const { signal } = await res.json();
+    expect(signal.resolvedRefs).toEqual(["a1b2c3d"]);
+    expect(signal.versions).toEqual([
+      { gitRef: "f9e8d7c", hits: 2, firstSeenAt: T0.toISOString(), lastSeenAt: T0.toISOString() },
+      { gitRef: null, hits: 1, firstSeenAt: null, lastSeenAt: null },
+    ]);
   });
 
   it("names a Loop's signal by its Loop, never its hidden detector", async () => {

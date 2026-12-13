@@ -15,6 +15,7 @@ type SignalRow = {
   groupKey: string | null;
   hitCount: number;
   criteriaVersion: number;
+  resolvedRefs?: string[];
 };
 
 const ASSIGNED_AT = new Date("2026-09-30T10:00:05Z");
@@ -28,6 +29,7 @@ function fakeDb(
     score?: number | null;
     criteriaVersion?: number | null;
     traceStartTime?: Date | null;
+    gitRef?: string | null;
   }[] = [],
   rcas: { signalId: string; createTime: Date; failed?: boolean }[] = [],
 ) {
@@ -52,6 +54,7 @@ function fakeDb(
         return {
           score: h.score ?? null,
           traceStartTime: h.traceStartTime === undefined ? t("08:00:00") : h.traceStartTime,
+          gitRef: h.gitRef ?? null,
           criteriaVersion: h.criteriaVersion ?? null,
           assignedAt: ASSIGNED_AT,
           signal: { id: s.id, reopenSeq: s.reopenSeq },
@@ -62,11 +65,15 @@ function fakeDb(
         data,
       }: {
         where: { runId: string };
-        data: { traceStartTime: Date };
+        data: { traceStartTime?: Date; gitRef?: string };
       }) => {
-        log.push("hit-time");
+        log.push(
+          Object.keys(data)
+            .map((k) => (k === "gitRef" ? "hit-ref" : "hit-time"))
+            .join("+"),
+        );
         const h = hits.find((x) => x.runId === where.runId)!;
-        h.traceStartTime = data.traceStartTime;
+        Object.assign(h, data);
         return h;
       },
       create: async ({ data }: { data: Record<string, unknown> }) => {
@@ -97,6 +104,7 @@ function fakeDb(
         if ("reopenSeq" in data) {
           s.status = "open";
           s.resolvedAt = null;
+          s.resolvedRefs = data.resolvedRefs as string[];
           s.reopenSeq += 1;
           return { reopenSeq: s.reopenSeq };
         }
@@ -168,6 +176,7 @@ const hit = (over: Partial<WaitingHit> = {}): WaitingHit => ({
   findingId: "f1",
   seenAt: t("10:00:00"),
   traceStartTime: t("09:59:00"),
+  gitRef: null,
   summary: "s",
   data: {},
   groupKey: null,
@@ -297,6 +306,50 @@ describe("applyAssignment", () => {
     expect(r.outcome).toBe("attached");
     expect(f.events).toEqual([]);
     expect(rows[0].status).toBe("resolved");
+  });
+
+  describe("code versions", () => {
+    const nextVersion = {
+      status: "resolved",
+      resolvedAt: t("09:30:00"),
+      resolvedRefs: ["a1b2c3d"],
+    };
+
+    it("records the trace's git ref on the hit", async () => {
+      const f = fakeDb([signal({})]);
+      await applyAssignment(f.db, hit({ gitRef: "a1b2c3d" }), attach(), NO_RCA);
+      expect(f.hitRows[0]).toMatchObject({ gitRef: "a1b2c3d" });
+    });
+
+    it("counts a hit from a version that was affected at resolve time without reopening", async () => {
+      const rows = [signal(nextVersion)];
+      const f = fakeDb(rows);
+      const late = hit({ traceStartTime: t("09:45:00"), gitRef: "a1b2c3d" });
+      const r = await applyAssignment(f.db, late, attach(), NO_RCA);
+      expect(r.outcome).toBe("attached");
+      expect(f.events).toEqual([]);
+      expect(rows[0]).toMatchObject({ status: "resolved", hitCount: 5 });
+    });
+
+    it("reopens for a new version, names it on the event and clears the resolved refs", async () => {
+      const rows = [signal({ ...nextVersion, reopenSeq: 1 })];
+      const f = fakeDb(rows);
+      const regressed = hit({ traceStartTime: t("09:45:00"), gitRef: "f9e8d7c" });
+      const r = await applyAssignment(f.db, regressed, attach(), NO_RCA);
+      expect(r).toMatchObject({ outcome: "reopened", reopenSeq: 2 });
+      expect(f.events[0]).toMatchObject({ reason: "new_hit", gitRef: "f9e8d7c" });
+      expect(rows[0]).toMatchObject({ status: "open", resolvedRefs: [] });
+    });
+
+    it("fills a missing git ref on retry, once", async () => {
+      const stored = [{ runId: "run1", signalId: "sigA", gitRef: null as string | null }];
+      const f = fakeDb([signal({})], stored);
+      await applyAssignment(f.db, hit({ gitRef: "a1b2c3d" }), attach(), NO_RCA);
+      expect(stored[0].gitRef).toBe("a1b2c3d");
+      expect(f.log).toEqual(["lock:p/d", "hit?", "hit-ref"]);
+      await applyAssignment(f.db, hit({ gitRef: "a1b2c3d" }), attach(), NO_RCA);
+      expect(f.log.filter((x) => x === "hit-ref")).toHaveLength(1);
+    });
   });
 
   it("counts hits on a dismissed signal silently", async () => {

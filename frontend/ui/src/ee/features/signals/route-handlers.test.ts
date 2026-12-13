@@ -33,6 +33,7 @@ vi.mock("@traceroot/core/signals", async (importOriginal) => {
   return {
     SIGNAL_STATUSES: actual.SIGNAL_STATUSES,
     signalStatusChangeSchema: actual.signalStatusChangeSchema,
+    nextVersionRefusal: actual.nextVersionRefusal,
     signalCriteriaEditSchema: actual.signalCriteriaEditSchema,
     listSignals: core.listSignals,
     getSignal: core.getSignal,
@@ -149,6 +150,25 @@ describe("status changes", () => {
     });
     res = await handleSetSignalStatus(req(body), signalParams);
     expect([res.status, (await res.json()).status]).toEqual([409, "dismissed"]);
+  });
+
+  it("refuses a resolve in the next version the signal's hits cannot support", async () => {
+    const body = {
+      change: { status: "resolved", reason: "fixed_by_pr", mode: "next_version" },
+    };
+    core.setSignalStatus.mockResolvedValueOnce({ ok: false, code: "no_versions" });
+    let res = await handleSetSignalStatus(req(body), signalParams);
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toContain("git_ref");
+    core.setSignalStatus.mockResolvedValueOnce({
+      ok: false,
+      code: "refs_not_versions",
+      refs: ["main"],
+    });
+    res = await handleSetSignalStatus(req(body), signalParams);
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toContain("main");
+    expect(core.setSignalStatus.mock.calls[0][1].change).toMatchObject({ mode: "next_version" });
   });
 
   it("stops at authentication and project access", async () => {
