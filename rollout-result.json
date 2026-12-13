@@ -1,0 +1,237 @@
+{
+  "before": {
+    "mode": "time",
+    "timeline": [
+      {
+        "at": "09:12",
+        "kind": "hit",
+        "ref": "a3f9c21",
+        "pod": "api-1",
+        "note": "bug in v1.4.2",
+        "outcome": "attached",
+        "status": "open"
+      },
+      {
+        "at": "09:31",
+        "kind": "hit",
+        "ref": "a3f9c21",
+        "pod": "api-4",
+        "note": "bug in v1.4.2",
+        "outcome": "attached",
+        "status": "open"
+      },
+      {
+        "at": "09:47",
+        "kind": "hit",
+        "ref": "a3f9c21",
+        "pod": "api-2",
+        "note": "bug in v1.4.2",
+        "outcome": "attached",
+        "status": "open"
+      },
+      {
+        "at": "10:00",
+        "kind": "resolve",
+        "note": "fix merged, v1.4.3 starts rolling out; engineer resolves",
+        "status": "resolved",
+        "resolvedRefs": [],
+        "ok": true
+      },
+      {
+        "at": "10:02",
+        "kind": "hit",
+        "ref": "a3f9c21",
+        "pod": "api-5",
+        "note": "old pod, rollout 1/6",
+        "outcome": "reopened",
+        "status": "open"
+      },
+      {
+        "at": "10:04",
+        "kind": "hit",
+        "ref": "a3f9c21",
+        "pod": "api-3",
+        "note": "old pod, rollout 2/6",
+        "outcome": "attached",
+        "status": "open"
+      },
+      {
+        "at": "10:07",
+        "kind": "hit",
+        "ref": "a3f9c21",
+        "pod": "api-6",
+        "note": "old pod, rollout 4/6",
+        "outcome": "attached",
+        "status": "open"
+      },
+      {
+        "at": "10:09",
+        "kind": "hit",
+        "ref": "a3f9c21",
+        "pod": "api-6",
+        "note": "last old pod draining",
+        "outcome": "attached",
+        "status": "open"
+      },
+      {
+        "at": "10:25",
+        "kind": "manual",
+        "note": "on-call checks, finds old pods, resolves again",
+        "status": "resolved",
+        "resolvedRefs": []
+      },
+      {
+        "at": "13:04",
+        "kind": "hit",
+        "ref": "c58b0e4",
+        "pod": "api-2",
+        "note": "v1.4.4 regression",
+        "outcome": "reopened",
+        "status": "open"
+      },
+      {
+        "at": "13:06",
+        "kind": "hit",
+        "ref": "c58b0e4",
+        "pod": "api-1",
+        "note": "v1.4.4 regression",
+        "outcome": "attached",
+        "status": "open"
+      }
+    ],
+    "reopens": 2,
+    "falseReopens": 1,
+    "manualResolves": 2,
+    "finalStatus": "open",
+    "digests": [
+      {
+        "at": "10:02",
+        "line": "- Payment tool times out and the agent reports success · Tool failures · 4 hits · in a3f9c21",
+        "falseAlarm": true
+      },
+      {
+        "at": "13:04",
+        "line": "- Payment tool times out and the agent reports success · Tool failures · 8 hits · in c58b0e4",
+        "falseAlarm": false
+      }
+    ]
+  },
+  "after": {
+    "mode": "next_version",
+    "timeline": [
+      {
+        "at": "09:12",
+        "kind": "hit",
+        "ref": "a3f9c21",
+        "pod": "api-1",
+        "note": "bug in v1.4.2",
+        "outcome": "attached",
+        "status": "open"
+      },
+      {
+        "at": "09:31",
+        "kind": "hit",
+        "ref": "a3f9c21",
+        "pod": "api-4",
+        "note": "bug in v1.4.2",
+        "outcome": "attached",
+        "status": "open"
+      },
+      {
+        "at": "09:47",
+        "kind": "hit",
+        "ref": "a3f9c21",
+        "pod": "api-2",
+        "note": "bug in v1.4.2",
+        "outcome": "attached",
+        "status": "open"
+      },
+      {
+        "at": "10:00",
+        "kind": "resolve",
+        "note": "fix merged, v1.4.3 starts rolling out; engineer resolves",
+        "status": "resolved",
+        "resolvedRefs": [
+          "a3f9c21e8b7d6054f1e2d3c4b5a69788f0e1d2c3"
+        ],
+        "ok": true
+      },
+      {
+        "at": "10:02",
+        "kind": "hit",
+        "ref": "a3f9c21",
+        "pod": "api-5",
+        "note": "old pod, rollout 1/6",
+        "outcome": "attached",
+        "status": "resolved"
+      },
+      {
+        "at": "10:04",
+        "kind": "hit",
+        "ref": "a3f9c21",
+        "pod": "api-3",
+        "note": "old pod, rollout 2/6",
+        "outcome": "attached",
+        "status": "resolved"
+      },
+      {
+        "at": "10:07",
+        "kind": "hit",
+        "ref": "a3f9c21",
+        "pod": "api-6",
+        "note": "old pod, rollout 4/6",
+        "outcome": "attached",
+        "status": "resolved"
+      },
+      {
+        "at": "10:09",
+        "kind": "hit",
+        "ref": "a3f9c21",
+        "pod": "api-6",
+        "note": "last old pod draining",
+        "outcome": "attached",
+        "status": "resolved"
+      },
+      {
+        "at": "13:04",
+        "kind": "hit",
+        "ref": "c58b0e4",
+        "pod": "api-2",
+        "note": "v1.4.4 regression",
+        "outcome": "reopened",
+        "status": "open"
+      },
+      {
+        "at": "13:06",
+        "kind": "hit",
+        "ref": "c58b0e4",
+        "pod": "api-1",
+        "note": "v1.4.4 regression",
+        "outcome": "attached",
+        "status": "open"
+      }
+    ],
+    "reopens": 1,
+    "falseReopens": 0,
+    "manualResolves": 1,
+    "finalStatus": "open",
+    "digests": [
+      {
+        "at": "13:04",
+        "line": "- Payment tool times out and the agent reports success · Tool failures · 8 hits · in c58b0e4",
+        "falseAlarm": false
+      }
+    ]
+  },
+  "guard": {
+    "result": {
+      "ok": false,
+      "code": "refs_not_versions",
+      "refs": [
+        "main"
+      ]
+    },
+    "message": "Only commit SHAs and release tags tell versions apart, and this signal's hits also carry main; resolve it without a mode",
+    "statusAfter": "open"
+  }
+}
