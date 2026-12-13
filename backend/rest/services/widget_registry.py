@@ -128,7 +128,7 @@ _SPANS_BASE = f"""
 _TRACES_BASE = f"""
     SELECT
         t.name AS name, t.user_id AS user_id,
-        t.session_id AS session_id, t.environment AS environment,
+        t.session_id AS session_id, t.environment AS environment, t.git_ref AS git_ref,
         t.trace_start_time AS event_time,
         -- NULL out measures for non-matched LEFT JOIN rows; ClickHouse fills
         -- String join key columns with '' (empty string) when there is no match,
@@ -143,7 +143,7 @@ _TRACES_BASE = f"""
         if(sa.trace_id = '', NULL, sa.cache_write_tokens) AS cache_write_tokens
     FROM (
         SELECT
-            trace_id, name, user_id, session_id, environment, trace_start_time
+            trace_id, name, user_id, session_id, environment, git_ref, trace_start_time
         FROM traces
         WHERE project_id = {{project_id:String}}
           AND {customer_traffic_only()}
@@ -305,6 +305,8 @@ REGISTRY: dict[str, ViewDef] = {
                 builder_aggs=(),
             ),
             "environment": _string_dim("environment", "Environment"),
+            # The code version the trace ran (traceroot.git.ref), to compare releases.
+            "git_ref": _string_dim("git_ref", "Git ref"),
             # Same quantities the trace list exposes — same words (Latency,
             # Cost, Tokens, Errors), so filtering a widget reads like
             # filtering the trace list.

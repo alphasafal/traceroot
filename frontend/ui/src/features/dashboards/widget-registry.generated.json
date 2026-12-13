@@ -474,6 +474,20 @@
         "requiresKey": false,
         "type": "number"
       },
+      "git_ref": {
+        "aggs": [],
+        "filterOps": [
+          "=",
+          "contains",
+          "in"
+        ],
+        "groupable": true,
+        "histogrammable": false,
+        "inBuilder": true,
+        "label": "Git ref",
+        "requiresKey": false,
+        "type": "string"
+      },
       "input_tokens": {
         "aggs": [
           "sum",

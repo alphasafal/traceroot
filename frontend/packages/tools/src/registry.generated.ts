@@ -520,7 +520,7 @@ export const REGISTRY: readonly RegistryEntry[] = [
                 'Chart spec over the "traces" view; the enums below are the complete field vocabulary for this view.',
               properties: {
                 breakdown: {
-                  enum: ["name", "user_id", "session_id", "environment", null],
+                  enum: ["name", "user_id", "session_id", "environment", "git_ref", null],
                   type: ["string", "null"],
                 },
                 display: {
@@ -546,6 +546,7 @@ export const REGISTRY: readonly RegistryEntry[] = [
                           "user_id",
                           "session_id",
                           "environment",
+                          "git_ref",
                           "duration_ms",
                           "cost",
                           "input_tokens",
@@ -2080,6 +2081,30 @@ export const REGISTRY: readonly RegistryEntry[] = [
                 additionalProperties: false,
                 properties: {
                   field: {
+                    const: "git_ref",
+                    title: "Git ref",
+                    type: "string",
+                  },
+                  op: {
+                    enum: ["in"],
+                    type: "string",
+                  },
+                  value: {
+                    items: {
+                      maxLength: 1024,
+                      type: "string",
+                    },
+                    minItems: 1,
+                    type: "array",
+                  },
+                },
+                required: ["field", "op", "value"],
+                type: "object",
+              },
+              {
+                additionalProperties: false,
+                properties: {
+                  field: {
                     const: "signal_id",
                     title: "Signal ID",
                     type: "string",
@@ -3225,7 +3250,7 @@ export const REGISTRY: readonly RegistryEntry[] = [
                 'Chart spec over the "traces" view; the enums below are the complete field vocabulary for this view.',
               properties: {
                 breakdown: {
-                  enum: ["name", "user_id", "session_id", "environment", null],
+                  enum: ["name", "user_id", "session_id", "environment", "git_ref", null],
                   type: ["string", "null"],
                 },
                 display: {
@@ -3251,6 +3276,7 @@ export const REGISTRY: readonly RegistryEntry[] = [
                           "user_id",
                           "session_id",
                           "environment",
+                          "git_ref",
                           "duration_ms",
                           "cost",
                           "input_tokens",
